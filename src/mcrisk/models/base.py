@@ -13,6 +13,8 @@ EIGEN_FLOOR = 1e-10
 class RiskModel(ABC):
     """Joint model of daily asset returns."""
 
+    fallback_assets: tuple[int, ...] = ()  # assets whose main fit failed
+
     @abstractmethod
     def fit(self, returns: np.ndarray) -> Self:
         """Estimate parameters from a (days, assets) window."""

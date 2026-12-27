@@ -62,6 +62,13 @@ def test_variance_filter_matches_arch(returns):
     assert variance[-1] == pytest.approx(forecast, rel=1e-6)
 
 
+def test_simulated_volatility_matches_forecast(settings, returns):
+    model = create_model("garch_copula", settings).fit(returns.to_numpy()[-500:])
+    sample = model.simulate(400_000, 1, np.random.default_rng(0))[:, 0]
+    expected = np.sqrt(model.variances[-1]) / 100
+    np.testing.assert_allclose(sample.std(axis=0), expected, rtol=0.03)
+
+
 def test_margin_table_matches_exact_quantiles():
     grid, errors = garch_copula.margin_table(6.0, 4.0)
     x = np.array([0.01, 0.5, 2.0, 8.0, 40.0])
@@ -84,6 +91,7 @@ def test_garch_failure_uses_ewma(settings, returns, monkeypatch):
 
     monkeypatch.setattr(garch_copula, "fit_garch", fail)
     model = create_model("garch_copula", settings).fit(returns.to_numpy()[-500:])
+    assert model.fallback_assets == tuple(range(6))
     assert all(p.omega == 0 and p.beta == settings.models.ewma_lambda for p in model.params)
 
 

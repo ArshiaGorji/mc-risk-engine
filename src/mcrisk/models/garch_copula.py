@@ -129,6 +129,7 @@ class GarchCopula(RiskModel):
     def fit(self, returns: np.ndarray) -> Self:
         """Fit volatilities, then the copula on standardized residuals."""
         percent = (returns - self.mean) * PERCENT
+        self.fallback_assets = ()
         self.params = [self._fit_asset(column, i) for i, column in enumerate(percent.T)]
         self.update(returns)
         residuals = percent / np.sqrt(self.variances[:-1])
@@ -151,7 +152,8 @@ class GarchCopula(RiskModel):
         try:
             return fit_garch(returns, self.dof_bounds)
         except (ValueError, np.linalg.LinAlgError) as error:
-            logger.info("GARCH failed for asset %d (%s), using EWMA", position, error)
+            logger.warning("GARCH failed for asset %d (%s), using EWMA", position, error)
+            self.fallback_assets += (position,)
             return fit_ewma(returns, self.ewma_lambda, self.dof_bounds)
 
     def _errors(self, n: int, horizon: int, rng: np.random.Generator) -> np.ndarray:
