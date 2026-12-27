@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+
+# local price cache (Yahoo data is not redistributed)
+data/*
+!data/.gitkeep
+
+# large intermediate files
+outputs/**/*.parquet

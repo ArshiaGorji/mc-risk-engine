@@ -1,0 +1,79 @@
+# Fixed model allocation set by investment policy, not optimized.
+portfolio:
+  value: 10_000_000 # EUR
+  assets:
+    - {ticker: EXSA.DE, name: European equities, weight: 0.25, group: equity}
+    - {ticker: IUSA.DE, name: US equities, weight: 0.20, group: equity}
+    - {ticker: IQQE.DE, name: Emerging-market equities, weight: 0.10, group: equity}
+    - {ticker: EXHA.DE, name: German government bonds, weight: 0.20, group: bond, duration: 5.2}
+    - {ticker: IBCS.DE, name: EUR corporate bonds, weight: 0.15, group: bond, duration: 4.5}
+    - {ticker: 4GLD.DE, name: Gold, weight: 0.10, group: gold}
+
+data:
+  # Yahoo lacks dividend records for some funds before this date (false losses).
+  start: 2014-03-01
+  end: null # set a date to reproduce an older run
+  cache_dir: data
+  csv_fallback: data/prices.csv # used only if the download fails
+  max_fill_days: 3
+  min_traded_share: 0.5 # drop dates on which fewer assets traded
+  timezone: Europe/Berlin
+  market_close: "17:45"
+
+risk:
+  confidence: [0.975, 0.99]
+  horizons: [1, 20]
+  simulations: 100_000
+  batch_size: 50_000
+  lookback: 500
+  mean_return: 0.0
+  seed: 42
+
+models:
+  block_length: 5
+  dof_bounds: [2.1, 50.0]
+  ewma_lambda: 0.94
+
+convergence:
+  sizes: [1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000]
+  repeats: 20
+  confidence: 0.99
+
+backtest:
+  simulations: 10_000
+  refit_days: 20
+  es_test_simulations: 5_000
+  traffic_light_window: 250
+  traffic_light_confidence: 0.99
+  yellow_from: 5
+  red_from: 10
+  sensitivity_lookbacks: [250, 500, 1000]
+  significance: 0.05
+  workers: -1 # all CPU cores
+
+limits:
+  max_var: 0.20 # UCITS absolute VaR approach, share of fund value
+  warning: 0.80 # share of the limit
+  confidence: 0.99
+  horizon: 20
+
+stress:
+  historical:
+    - {name: COVID crash, start: 2020-02-19, end: 2020-03-18}
+    - {name: 2022 rate shock, start: 2021-12-31, end: 2022-12-31}
+  hypothetical:
+    name: Equity crash and rate rise
+    equity_return: -0.30
+    rate_shift: 0.02
+    gold_return: 0.0
+
+optimize:
+  confidence: 0.975
+  max_weight: 0.40
+  window: 500
+  cost_bps: 10
+
+reporting:
+  output_dir: outputs
+  volatility_window: 60
+  trading_days: 252
