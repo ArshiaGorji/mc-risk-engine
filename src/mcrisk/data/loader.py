@@ -12,8 +12,12 @@ import yfinance as yf
 
 from mcrisk.config import Settings
 from mcrisk.data.cleaning import drop_unfinished_day
+from mcrisk.data.quality import market_gaps
 
 logger = logging.getLogger(__name__)
+
+REPAIRED = "repaired_days"  # stored in the DataFrame attributes
+HOURLY_HISTORY = pd.Timedelta(days=729)  # Yahoo limit
 
 
 class DataError(RuntimeError):
@@ -33,7 +37,7 @@ def load_prices(settings: Settings, refresh: bool = False) -> pd.DataFrame:
     cache = cache_path(settings)
     if cache.is_file() and not refresh:
         logger.info("Using cached prices: %s", cache.name)
-        return pd.read_parquet(cache)
+        return pd.read_parquet(cache)[settings.portfolio.tickers]  # order may differ
     try:
         prices = _download(settings)
     except DataError as error:
@@ -44,19 +48,58 @@ def load_prices(settings: Settings, refresh: bool = False) -> pd.DataFrame:
 
 
 def _download(settings: Settings) -> pd.DataFrame:
-    """Fetch dividend-adjusted closes; the end date is inclusive."""
+    """Fetch dividend-adjusted closes; the configured end date is inclusive."""
     tickers = settings.portfolio.tickers
     data = settings.data
     end = data.end + dt.timedelta(days=1) if data.end else None
+    frame = _fetch(tickers, start=data.start, end=end)
+    if frame.empty:
+        raise DataError("Yahoo Finance returned no data")
+    adjusted = frame["Adj Close"].reindex(columns=tickers)
+    factors = adjusted / frame["Close"].reindex(columns=tickers)
+    now = pd.Timestamp.now(tz=data.timezone)
+    prices = _validate(drop_unfinished_day(adjusted, now, data.market_close), tickers)
+    return _repair_gaps(prices, factors, data.timezone)
+
+
+def _fetch(tickers: list[str], **options: object) -> pd.DataFrame:
+    """Call yfinance and turn its errors into DataError."""
     try:
-        frame = yf.download(tickers, start=data.start, end=end, auto_adjust=True, progress=False)
+        frame = yf.download(tickers, auto_adjust=False, progress=False, **options)
     except Exception as error:  # yfinance raises many unrelated types
         raise DataError(f"Yahoo Finance download failed: {error}") from error
-    if frame is None or frame.empty:
-        raise DataError("Yahoo Finance returned no data")
-    closes = frame["Close"].reindex(columns=tickers)
-    now = pd.Timestamp.now(tz=data.timezone)
-    return _validate(drop_unfinished_day(closes, now, data.market_close), tickers)
+    return pd.DataFrame() if frame is None else frame
+
+
+def _repair_gaps(prices: pd.DataFrame, factors: pd.DataFrame, timezone: str) -> pd.DataFrame:
+    """Fill trading days missing from the daily feed with the last hourly price.
+
+    Without this, one return would cover several days and inflate volatility.
+    Yahoo keeps hourly prices for about two years, so older gaps stay open.
+    """
+    repaired = {}
+    gaps = market_gaps(prices)
+    for day in gaps[gaps > pd.Timestamp.now() - HOURLY_HISTORY]:
+        try:
+            hourly = _fetch(list(prices), start=day, end=day + pd.Timedelta(days=1), interval="1h")
+        except DataError as error:
+            logger.warning("%s", error)
+            continue
+        if hourly.empty:
+            continue
+        closes = hourly["Close"].reindex(columns=prices.columns).tz_convert(timezone)
+        last = closes[closes.index.date == day.date()].ffill()
+        if last.empty or last.iloc[-1].isna().any():
+            continue
+        # The next known dividend factor also applies to the missing day.
+        repaired[day] = last.iloc[-1] * factors.bfill().loc[day:].iloc[0]
+    if not repaired:
+        return prices
+    dates = [f"{day:%Y-%m-%d}" for day in repaired]
+    logger.warning("Missing daily prices filled from hourly data: %s", ", ".join(dates))
+    filled = pd.concat([prices, pd.DataFrame(repaired).T]).sort_index().rename_axis("Date")
+    filled.attrs[REPAIRED] = dates
+    return filled
 
 
 def _fallback(settings: Settings, error: DataError) -> pd.DataFrame:

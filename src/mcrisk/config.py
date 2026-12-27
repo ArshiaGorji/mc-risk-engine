@@ -209,6 +209,15 @@ class Settings(_Section):
             raise ValueError("optimize.max_weight is too low for a fully invested portfolio")
         return self
 
+    @model_validator(mode="after")
+    def _check_levels(self) -> Settings:
+        needed = {self.limits.confidence, self.backtest.traffic_light_confidence}
+        if not needed <= set(self.risk.confidence):
+            raise ValueError(f"risk.confidence must include {sorted(needed)}")
+        if not {1, self.limits.horizon} <= set(self.risk.horizons):
+            raise ValueError(f"risk.horizons must include 1 and {self.limits.horizon}")
+        return self
+
     def path(self, relative: Path) -> Path:
         """Resolve a path against the project folder."""
         return relative if relative.is_absolute() else self.root / relative

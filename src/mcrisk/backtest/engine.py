@@ -73,8 +73,6 @@ def _fallback_table(results: list[BlockResult], returns: pd.DataFrame) -> pd.Dat
         for block in results
         for day, model, asset in block.fallbacks
     ]
-    for date, _, ticker in rows:
-        logger.info("EWMA used for %s from %s", ticker, date.date())
     if rows:
         logger.warning("GARCH fits replaced by EWMA in the backtest: %d", len(rows))
     return pd.DataFrame(rows, columns=["date", "model", "ticker"])

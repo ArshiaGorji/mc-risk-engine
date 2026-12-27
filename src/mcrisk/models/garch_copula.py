@@ -152,7 +152,7 @@ class GarchCopula(RiskModel):
         try:
             return fit_garch(returns, self.dof_bounds)
         except (ValueError, np.linalg.LinAlgError) as error:
-            logger.warning("GARCH failed for asset %d (%s), using EWMA", position, error)
+            logger.info("GARCH failed for asset %d (%s), using EWMA", position, error)
             self.fallback_assets += (position,)
             return fit_ewma(returns, self.ewma_lambda, self.dof_bounds)
 

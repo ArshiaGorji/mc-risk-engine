@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from mcrisk.config import DEFAULT_CONFIG, Portfolio, RiskSettings, load_settings
 from mcrisk.data import loader
 from mcrisk.data.cleaning import clean_prices, drop_unfinished_day, simple_returns
-from mcrisk.data.quality import market_gaps, quality_report
+from mcrisk.data.quality import expected_sessions, market_gaps, quality_report
 
 
 def asset(ticker, weight):
@@ -21,6 +21,13 @@ def price_frame(settings, days=30):
     dates = pd.bdate_range("2023-02-01", periods=days, name="Date")
     base = np.linspace(100, 110, days)[:, None] * np.ones(len(settings.portfolio.assets))
     return pd.DataFrame(base, dates, settings.portfolio.tickers)
+
+
+def recent_prices(settings):
+    """Sessions of the last weeks, because hourly prices only cover two years."""
+    end = pd.Timestamp.now().normalize() - pd.Timedelta(days=7)
+    sessions = expected_sessions(end - pd.Timedelta(days=60), end)
+    return price_frame(settings, len(sessions)).set_axis(sessions)
 
 
 def offline(settings, tmp_path):
@@ -108,6 +115,52 @@ def test_csv_fallback_and_cache(settings, tmp_path, monkeypatch):
     csv.unlink()
     pd.testing.assert_frame_equal(first, loader.load_prices(local), check_freq=False)
     np.testing.assert_allclose(first, expected)
+
+
+def test_cached_columns_follow_the_portfolio_order(settings, tmp_path):
+    local = offline(settings, tmp_path)
+    reversed_assets = settings.portfolio.model_copy(
+        update={"assets": settings.portfolio.assets[::-1]}
+    )
+    cache = loader.cache_path(local)
+    cache.parent.mkdir(parents=True)
+    price_frame(settings).to_parquet(cache)
+    prices = loader.load_prices(local.model_copy(update={"portfolio": reversed_assets}))
+    assert list(prices) == settings.portfolio.tickers[::-1]
+
+
+def test_failed_repair_keeps_daily_prices(settings, tmp_path, monkeypatch):
+    daily = recent_prices(settings)
+
+    def fake_download(_tickers, interval="1d", **_options):
+        if interval == "1h":
+            raise ConnectionError("offline")
+        rows = daily.drop(daily.index[12])
+        return pd.concat({"Close": rows, "Adj Close": rows}, axis=1)
+
+    monkeypatch.setattr(loader.yf, "download", fake_download)
+    assert len(loader.load_prices(offline(settings, tmp_path))) == len(daily) - 1
+
+
+def test_market_gap_is_filled_from_hourly_prices(settings, tmp_path, monkeypatch):
+    daily = recent_prices(settings)
+    missing = daily.index[12]
+
+    def fake_download(tickers, interval="1d", **_options):
+        if interval == "1h":
+            hours = pd.date_range(missing + pd.Timedelta(hours=9), periods=8, freq="h", tz="UTC")
+            values = np.arange(201.0, 209.0)[:, None] * np.ones(len(tickers))
+            return pd.concat({"Close": pd.DataFrame(values, hours, tickers)}, axis=1)
+        rows = daily.drop(missing)
+        return pd.concat({"Close": rows, "Adj Close": rows / 2}, axis=1)
+
+    monkeypatch.setattr(loader.yf, "download", fake_download)
+    local = offline(settings, tmp_path)
+    loader.load_prices(local)
+    prices = loader.load_prices(local)  # second call reads the cache
+    np.testing.assert_allclose(prices.loc[missing], 208 / 2)
+    assert prices.attrs[loader.REPAIRED] == [f"{missing:%Y-%m-%d}"]
+    assert market_gaps(prices).empty
 
 
 def test_missing_ticker_is_an_error(settings, tmp_path):
